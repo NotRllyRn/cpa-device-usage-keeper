@@ -111,6 +111,11 @@ SYSTEMD_READY=0 bash "$root/install.sh" update >/dev/null
 bash "$root/install.sh" update >/dev/null
 cmp "$CRON_TABLE" "$tmp/installed"
 bash "$root/install.sh" status >/dev/null
+# Missing managed cron entry should warn and still run device-sync status.
+cp "$tmp/original" "$CRON_TABLE"
+bash "$root/install.sh" status 2>"$tmp/missing-cron" >/dev/null
+grep -q 'Managed cron entry missing' "$tmp/missing-cron"
+cp "$tmp/installed" "$CRON_TABLE"
 # Uninstall works without a running daemon.
 CRON_DAEMON=0 bash "$root/install.sh" uninstall >/dev/null
 cmp "$CRON_TABLE" "$tmp/original"

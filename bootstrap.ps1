@@ -31,7 +31,7 @@ try {
    if ($saved -cmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\n?\z') { $installed = $saved.Trim() }
   }
   Write-Output "Installed: $installed; available: $Version"
-  if ($installed -ne $Version) {
+  if ($Mode -in @('menu','install') -and $installed -ne $Version) {
    # Deliberately do not route this through repair: repair is not transactional update.
    $action = 'switch from unknown version'
    if ($installed -ne 'unknown') {

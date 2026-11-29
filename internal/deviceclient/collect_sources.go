@@ -5,7 +5,6 @@ import (
 	device "cpa-usage-keeper/internal/devicereport"
 	"errors"
 	"math"
-	"path/filepath"
 	"sort"
 	"time"
 )
@@ -41,11 +40,8 @@ func sourceBatches(sources []Source) [][]Source {
 		covered := false
 		if s.Agent == "copilot-otel" {
 			for _, root := range sources {
-				if root.Agent == "copilot" {
-					rel, err := filepath.Rel(filepath.Join(root.Path, "otel"), s.Path)
-					if err == nil && inside(rel) {
-						covered = true
-					}
+				if root.Agent == "copilot" && copilotHomeCoversOtel(root.Path, s.Path) {
+					covered = true
 				}
 			}
 		}

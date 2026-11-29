@@ -56,17 +56,26 @@ print(value.strip() if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+\n?', value) else '
 PY
  )
  printf 'Installed: %s; available: %s\n' "$installed" "$version"
- if [ "$installed" != "$version" ]; then
-  action=$(python3 - "$installed" "$version" <<'PY'
+ case "${1:-menu}" in
+  menu|install|update)
+   if [ "$installed" != "$version" ]; then
+    action=$(python3 - "$installed" "$version" <<'PY'
 import sys
 old, new = sys.argv[1:]
 print('switch from unknown version' if old == 'unknown' else 'upgrade' if tuple(map(int, new[1:].split('.'))) > tuple(map(int, old[1:].split('.'))) else 'switch/downgrade')
 PY
-  )
-  printf 'Confirm %s to %s? [y/N]: ' "$action" "$version" >/dev/tty
-  read -r answer <&3
-  case "$answer" in y|Y|yes|YES) set -- update ;; *) echo 'Cancelled; installation unchanged.'; exit 0 ;; esac
- fi
+    )
+    printf 'Confirm %s to %s? [y/N]: ' "$action" "$version" >/dev/tty
+    read -r answer <&3
+    case "$answer" in
+     y|Y|yes|YES)
+      if [ "${1:-menu}" != install ]; then set -- update; fi
+      ;;
+     *) echo 'Cancelled; installation unchanged.'; exit 0 ;;
+    esac
+   fi
+   ;;
+ esac
 fi
 asset="device-usage-$version-$target.zip"
 base="https://github.com/NotRllyRn/cpa-device-usage-keeper/releases/download/$version"

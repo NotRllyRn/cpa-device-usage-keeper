@@ -58,6 +58,11 @@ try {
  $script:answer = 'yes'; $failed = $false
  try { & $bootstrap -Version '' } catch { $failed = $_.Exception.Message -like 'Upgrade blocked:*' }
  Assert $failed 'Windows upgrade was not blocked honestly'
+ foreach ($mode in @('sources', 'status', 'uninstall', 'repair')) {
+  Remove-Item $env:TEST_INVOKED -ErrorAction SilentlyContinue
+  & $bootstrap -Version '' -Mode $mode
+  Assert ([IO.File]::ReadAllText($env:TEST_INVOKED) -eq $mode) "Mode $mode did not bypass upgrade guard"
+ }
  [IO.File]::WriteAllText("$lib\release-version", "v1.2.3`n")
  & $bootstrap -Version ''
  Assert ([IO.File]::ReadAllText($env:TEST_INVOKED) -eq 'menu') 'Same version did not reach menu'

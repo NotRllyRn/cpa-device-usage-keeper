@@ -63,13 +63,16 @@ New-Item -ItemType Directory $tmp | Out-Null
 try {
  & tar.exe -xzf (Join-Path $Bundle 'collector.tgz') -C $tmp 'package/bin/ccusage.exe'
  if ($LASTEXITCODE -ne 0) { throw 'Collector extraction failed' }
- Copy-Item (Join-Path $Bundle "device-sync-windows-$arch.exe") $exe
- Copy-Item "$tmp\package\bin\ccusage.exe" "$lib\ccusage.exe"
- if ((& "$lib\ccusage.exe" --version) -ne 'ccusage 20.0.43') { throw 'Collector version mismatch' }
+ if ((& "$tmp\package\bin\ccusage.exe" --version) -ne 'ccusage 20.0.43') { throw 'Collector version mismatch' }
+ $stagedExe = Join-Path $tmp 'device-sync.exe'
+ Copy-Item (Join-Path $Bundle "device-sync-windows-$arch.exe") $stagedExe
  if ($Mode -eq 'repair') {
-  & $exe status
+  & $stagedExe status
   if ($LASTEXITCODE -ne 0) { throw 'Cannot repair without valid retained state' }
- } else {
+ }
+ Copy-Item $stagedExe $exe
+ Copy-Item "$tmp\package\bin\ccusage.exe" "$lib\ccusage.exe"
+ if ($Mode -ne 'repair') {
   & $exe configure
   if ($LASTEXITCODE -ne 0) { throw 'Configuration failed; scheduler not registered. Use -Mode repair after resolving the error if configuration was saved.' }
  }

@@ -111,6 +111,26 @@ case "$url" in */releases/latest) cp "$FIXTURE/latest.json" "$out" ;; *.sha256) 
             assert (marker.read_text() if marker.exists() else None) == saved
         marker.write_text('v1.0.0\n'); run(True, 'yes')
         assert (tmp/'invoked').read_text() == 'update'
+        # Explicit non-install/update actions bypass version confirmation and preserve mode.
+        for explicit in ('sources', 'status', 'uninstall'):
+            (tmp/'invoked').unlink(missing_ok=True)
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.execvpe('bash', ['bash', '-c', 'cat "$1/bootstrap.sh" | sh -s -- "$2"', '_', str(ROOT), explicit], env)
+            out_b = b''
+            try:
+                while True:
+                    chunk = os.read(fd, 4096)
+                    if not chunk: break
+                    out_b += chunk
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+            _, st = os.waitpid(pid, 0)
+            assert os.waitstatus_to_exitcode(st) == 0, out_b.decode()
+            assert 'Confirm' not in out_b.decode(), out_b.decode()
+            assert (tmp/'invoked').read_text() == explicit
         marker.write_text('v1.2.3\n'); out = run(True)
         assert 'Confirm' not in out and (tmp/'invoked').read_text() == 'menu'
     env.update(TEST_OS='Linux', TEST_ARCH='x86_64')

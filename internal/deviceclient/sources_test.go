@@ -206,6 +206,73 @@ func TestSourceBatches(t *testing.T) {
 	if got := sourceBatches([]Source{file}); !reflect.DeepEqual(got, [][]Source{{file}}) {
 		t.Fatal(got)
 	}
+	nonJSONL := Source{"copilot-otel", filepath.Join(b.Path, "otel", "trace.log")}
+	gotLog := sourceBatches([]Source{b, nonJSONL})
+	if !reflect.DeepEqual(gotLog, [][]Source{{b, nonJSONL}}) {
+		t.Fatalf("non-jsonl exporter dropped: %+v", gotLog)
+	}
+}
+
+func TestAntigravityDiscoveryAliasAndNestedCollapse(t *testing.T) {
+	home := t.TempDir()
+	acp := sourceDir(t, home, ".t3/userdata/providers/antigravity/abc123/antigravity-acp/conversations")
+	cliParent := sourceDir(t, home, ".gemini/antigravity-cli")
+	cliChild := sourceDir(t, home, ".gemini/antigravity-cli/conversations")
+	env := map[string]string{"ANTIGRAVITY_DATA_DIR": cliParent}
+	found, warnings := DiscoverSources(home, func(k string) string { return env[k] })
+	if len(warnings) != 0 {
+		t.Fatal(warnings)
+	}
+	wantFound := []Source{
+		{"antigravity", cliParent},
+		{"antigravity", cliChild},
+		{"antigravity", acp},
+	}
+	if !reflect.DeepEqual(found, wantFound) {
+		t.Fatalf("got %+v want %+v", found, wantFound)
+	}
+	var out bytes.Buffer
+	selected, err := SelectSources(bufio.NewReader(strings.NewReader("\n\n")), &out, home, found)
+	if err != nil {
+		t.Fatalf("nested checked roots deadlocked: %v\n%s", err, out.String())
+	}
+	wantSelected := []Source{
+		{"antigravity", cliParent},
+		{"antigravity", acp},
+	}
+	if !reflect.DeepEqual(selected, wantSelected) {
+		t.Fatalf("got %+v want %+v", selected, wantSelected)
+	}
+	out.Reset()
+	aliased, err := SelectSources(bufio.NewReader(strings.NewReader("add agy "+acp+"\n\n\n")), &out, home, nil)
+	if err != nil || !reflect.DeepEqual(aliased, []Source{{"antigravity", acp}}) {
+		t.Fatalf("agy alias failed: %+v %v", aliased, err)
+	}
+	// Non-.jsonl copilot-otel inside copilot/otel can be deselected independently.
+	copHome := sourceDir(t, home, "copilot-home")
+	copOtel := sourceDir(t, copHome, "otel")
+	logFile := filepath.Join(copOtel, "trace.log")
+	if err := os.WriteFile(logFile, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	copOnly, err := SelectSources(bufio.NewReader(strings.NewReader("2\n\n\n")), &out, home, []Source{{"copilot", copHome}, {"copilot-otel", logFile}})
+	if err != nil || !reflect.DeepEqual(copOnly, []Source{{"copilot", copHome}}) {
+		t.Fatalf("non-jsonl exporter could not be deselected: %+v %v", copOnly, err)
+	}
+	// Non-antigravity nested roots (e.g. copilot + copilot/profile) must not be silently collapsed.
+	copProfile := sourceDir(t, copHome, "profile")
+	out.Reset()
+	if _, err := SelectSources(bufio.NewReader(strings.NewReader("\n")), &out, home, []Source{{"copilot", copHome}, {"copilot", copProfile}}); err == nil || !strings.Contains(out.String(), "overlapping roots") {
+		t.Fatalf("nested copilot roots should not silently collapse: %v %s", err, out.String())
+	}
+	// Glob metacharacters in HOME must not break T3 Antigravity discovery.
+	globHome := sourceDir(t, t.TempDir(), "user[1]")
+	globACP := sourceDir(t, globHome, ".t3/userdata/providers/antigravity/hash1/antigravity-acp/conversations")
+	globFound, _ := DiscoverSources(globHome, func(string) string { return "" })
+	if !reflect.DeepEqual(globFound, []Source{{"antigravity", globACP}}) {
+		t.Fatalf("glob-char HOME broke discovery: %+v", globFound)
+	}
 }
 
 func TestCopilotExporterConsent(t *testing.T) {

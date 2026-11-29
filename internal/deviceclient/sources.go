@@ -163,6 +163,12 @@ func DiscoverSources(home string, getenv func(string) string) ([]Source, []strin
 	if p := getenv("XDG_DATA_HOME"); p != "" {
 		add("opencode", filepath.Join(p, "opencode"), false)
 	}
+	agProviders := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
+	if entries, err := os.ReadDir(agProviders); err == nil {
+		for _, entry := range entries {
+			add("antigravity", filepath.Join(agProviders, entry.Name(), "antigravity-acp", "conversations"), false)
+		}
+	}
 	for _, p := range []string{".local/share/goose/sessions/sessions.db", "Library/Application Support/goose/sessions/sessions.db", ".local/share/Block/goose/sessions/sessions.db"} {
 		if _, err := os.Stat(filepath.Join(home, filepath.FromSlash(p))); err == nil {
 			warnings = append(warnings, "Goose database found at "+filepath.Join(home, filepath.FromSlash(p))+"; pinned collector cannot isolate this default location. Not selected. Only GOOSE_PATH_ROOT layouts are supported.")
@@ -290,6 +296,36 @@ func inside(rel string) bool {
 	return rel != "" && rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+func copilotHomeCoversOtel(copilotRoot, otelFile string) bool {
+	if filepath.Ext(otelFile) != ".jsonl" {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Join(copilotRoot, "otel"), otelFile)
+	return err == nil && inside(rel)
+}
+
+func collapseNestedSources(selected []Source) []Source {
+	var collapsed []Source
+	for i, s := range selected {
+		covered := false
+		if s.Agent == "antigravity" {
+			for j, other := range selected {
+				if i != j && other.Agent == "antigravity" && filepath.Join(other.Path, "conversations") == s.Path {
+					covered = true
+					break
+				}
+			}
+		}
+		if !covered {
+			collapsed = append(collapsed, s)
+		}
+	}
+	if collapsed == nil {
+		return []Source{}
+	}
+	return collapsed
+}
+
 // SelectSources is shared by all installers. Each explicit setup starts with
 // every discovered item checked; scheduled runs never call discovery.
 func SelectSources(reader *bufio.Reader, out io.Writer, home string, candidates []Source) ([]Source, error) {
@@ -319,7 +355,11 @@ func SelectSources(reader *bufio.Reader, out io.Writer, home string, candidates 
 				fmt.Fprintln(out, "Use add <agent> <absolute path>")
 				continue
 			}
-			s, e := canonicalSource(Source{fields[0], strings.TrimSpace(fields[1])}, home)
+			agent := fields[0]
+			if agent == "agy" {
+				agent = "antigravity"
+			}
+			s, e := canonicalSource(Source{agent, strings.TrimSpace(fields[1])}, home)
 			if e != nil {
 				fmt.Fprintln(out, e)
 				continue
@@ -368,17 +408,15 @@ func SelectSources(reader *bufio.Reader, out io.Writer, home string, candidates 
 				continue
 			}
 			for _, allowed := range selected {
-				parent := allowed.Path
-				covered := allowed.Agent == excluded.Agent
-				if allowed.Agent == "copilot" && excluded.Agent == "copilot-otel" {
-					parent = filepath.Join(parent, "otel")
-					covered = true
+				covered := false
+				if allowed.Agent == excluded.Agent {
+					rel, err := filepath.Rel(allowed.Path, excluded.Path)
+					covered = err == nil && inside(rel)
+				} else if allowed.Agent == "copilot" && excluded.Agent == "copilot-otel" {
+					covered = copilotHomeCoversOtel(allowed.Path, excluded.Path)
 				}
 				if covered {
-					rel, _ := filepath.Rel(parent, excluded.Path)
-					if inside(rel) {
-						conflict = true
-					}
+					conflict = true
 				}
 			}
 		}
@@ -386,6 +424,7 @@ func SelectSources(reader *bufio.Reader, out io.Writer, home string, candidates 
 			fmt.Fprintln(out, "An unchecked root is inside a checked root. Subtree exclusions are not supported; deselect the outer root instead.")
 			continue
 		}
+		selected = collapseNestedSources(selected)
 		if len(selected) > 0 {
 			if err := ValidateSources(selected); err != nil {
 				fmt.Fprintln(out, err)

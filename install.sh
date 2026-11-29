@@ -34,6 +34,24 @@ read_cron() {
 strip_cron() { awk -v marker="$marker" 'length($0) < length(marker) || substr($0, length($0)-length(marker)+1) != marker' "$1" > "$2"; }
 # POSIX shell quoting, also used for HOME in the cron runner.
 shell_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+systemd_unit_enabled() {
+  local out rc=0
+  out="$(LC_ALL=C systemctl --user is-enabled "$1" 2>&1)" || rc=$?
+  if (( rc == 0 )); then return 0; fi
+  case "$out" in
+    disabled|static|indirect|masked|masked-runtime|generated|transient|not-found|"Failed to get unit file state for $1: No such file or directory"|"Unit file $1 does not exist.") return 1 ;;
+    *) printf '%s\n' "$out" >&2; return 2 ;;
+  esac
+}
+systemd_unit_active() {
+  local out rc=0
+  out="$(LC_ALL=C systemctl --user is-active "$1" 2>&1)" || rc=$?
+  if (( rc == 0 )); then return 0; fi
+  case "$out" in
+    inactive|failed|unknown|not-found) return 1 ;;
+    *) printf '%s\n' "$out" >&2; return 2 ;;
+  esac
+}
 if [[ "$mode" == menu ]]; then
   if [[ -d "$state" || -e "$bin/device-sync" || -e "$lib/ccusage" || -e "$lib/scheduler" || -e "$lib/cron-run" || -e "$units/device-usage-keeper.timer" || -e "$units/device-usage-keeper.service" ]]; then
     printf 'Existing or partial installation found. Update requires a complete installation; partial state needs backup recovery.\n'
@@ -48,7 +66,7 @@ case "$mode" in
     if [[ "$scheduler" == cron ]]; then
       printf 'Scheduler: cron (every 15 minutes)\n'
       cron_ready
-      crontab -l | grep -F -- "$marker"
+      crontab -l 2>/dev/null | grep -F -- "$marker" || echo 'Managed cron entry missing from crontab.' >&2
       [[ ! -f "$lib/cron-status" ]] || head -c 128 "$lib/cron-status"
     elif [[ "$scheduler" == systemd ]]; then systemctl --user status device-usage-keeper.timer --no-pager
     else echo 'No installed scheduler.' >&2; exit 1; fi
@@ -60,8 +78,20 @@ case "$mode" in
       strip_cron "$tmp/cron" "$tmp/clean"
       crontab "$tmp/clean"
     elif [[ "$scheduler" == systemd ]]; then
-      systemctl --user disable --now device-usage-keeper.timer
-      systemctl --user stop device-usage-keeper.service
+      systemctl --user show-environment >/dev/null || { echo 'Saved systemd scheduler is unavailable; restore the user session before uninstalling.' >&2; exit 1; }
+      rc=0; systemd_unit_enabled device-usage-keeper.timer || rc=$?
+      (( rc != 2 )) || exit 1
+      en=$rc
+      rc=0; systemd_unit_active device-usage-keeper.timer || rc=$?
+      (( rc != 2 )) || exit 1
+      if (( en == 0 || rc == 0 )); then
+        systemctl --user disable --now device-usage-keeper.timer
+      fi
+      rc=0; systemd_unit_active device-usage-keeper.service || rc=$?
+      (( rc != 2 )) || exit 1
+      if (( rc == 0 )); then
+        systemctl --user stop device-usage-keeper.service
+      fi
       rm -f "$units/device-usage-keeper.timer" "$units/device-usage-keeper.service"
       systemctl --user daemon-reload
     fi
@@ -110,10 +140,20 @@ cleanup() {
       if $cron_changed; then crontab "$tmp/old-cron" || rollback_failed=true; fi
     else
       systemctl --user daemon-reload || rollback_failed=true
-      if $timer_enabled; then systemctl --user enable device-usage-keeper.timer || rollback_failed=true
-      else systemctl --user disable device-usage-keeper.timer || rollback_failed=true; fi
-      if $timer_active; then systemctl --user start device-usage-keeper.timer || rollback_failed=true
-      else systemctl --user stop device-usage-keeper.timer || rollback_failed=true; fi
+      if $timer_enabled; then
+        systemctl --user enable device-usage-keeper.timer || rollback_failed=true
+      else
+        rc=0; systemd_unit_enabled device-usage-keeper.timer || rc=$?
+        if (( rc == 0 )); then systemctl --user disable device-usage-keeper.timer || rollback_failed=true
+        elif (( rc == 2 )); then rollback_failed=true; fi
+      fi
+      if $timer_active; then
+        systemctl --user start device-usage-keeper.timer || rollback_failed=true
+      else
+        rc=0; systemd_unit_active device-usage-keeper.timer || rc=$?
+        if (( rc == 0 )); then systemctl --user stop device-usage-keeper.timer || rollback_failed=true
+        elif (( rc == 2 )); then rollback_failed=true; fi
+      fi
     fi
     if $rollback_failed; then
       echo "Rollback incomplete; private recovery files retained at $tmp" >&2
@@ -155,8 +195,12 @@ if [[ "$scheduler" == cron ]]; then
   read_cron "$tmp/old-cron"
   strip_cron "$tmp/old-cron" "$tmp/clean-cron"
 else
-  if systemctl --user is-active --quiet device-usage-keeper.timer; then timer_active=true; fi
-  if systemctl --user is-enabled --quiet device-usage-keeper.timer; then timer_enabled=true; fi
+  rc=0; systemd_unit_active device-usage-keeper.timer || rc=$?
+  (( rc != 2 )) || exit 1
+  if (( rc == 0 )); then timer_active=true; fi
+  rc=0; systemd_unit_enabled device-usage-keeper.timer || rc=$?
+  (( rc != 2 )) || exit 1
+  if (( rc == 0 )); then timer_enabled=true; fi
 fi
 updating=true
 if [[ "$scheduler" == cron ]]; then
@@ -170,9 +214,9 @@ install -m 700 "$tmp/ccusage" "$lib/ccusage.new"
 mv "$bin/device-sync.new" "$bin/device-sync"
 mv "$lib/ccusage.new" "$lib/ccusage"
 if [[ "$mode" == install ]]; then "$bin/device-sync" configure; fi
-if [[ "$mode" == update ]]; then printf 'Saved source consent preserved. Legacy configurations without consent cannot sync; run install.sh sources to approve roots.\n'; fi
+if [[ "$mode" == update ]]; then printf 'Saved source consent preserved. Legacy configurations without consent cannot sync; run ~/.local/bin/device-sync sources (or install.sh sources) to approve roots.\n'; fi
 if [[ "$scheduler" == systemd ]]; then
-printf '%s\n' '[Unit]' 'Description=Upload coding-agent aggregate snapshots' '[Service]' 'Type=oneshot' 'ExecStart=%h/.local/bin/device-sync sync' 'UMask=0077' 'TimeoutStartSec=15min' 'NoNewPrivileges=true' 'PrivateTmp=true' > "$units/device-usage-keeper.service"
+printf '%s\n' '[Unit]' 'Description=Upload coding-agent aggregate snapshots' '[Service]' 'Type=oneshot' 'ExecStart=%h/.local/bin/device-sync sync' 'UnsetEnvironment=DEVICE_USAGE_STATE' 'UMask=0077' 'TimeoutStartSec=15min' 'NoNewPrivileges=true' 'PrivateTmp=true' > "$units/device-usage-keeper.service"
 printf '%s\n' '[Unit]' 'Description=Collect device usage every 15 minutes' '[Timer]' 'OnBootSec=2min' 'OnUnitActiveSec=15min' 'RandomizedDelaySec=60' '[Install]' 'WantedBy=timers.target' > "$units/device-usage-keeper.timer"
 systemctl --user daemon-reload
 systemctl --user enable --now device-usage-keeper.timer

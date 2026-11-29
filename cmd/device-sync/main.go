@@ -102,9 +102,19 @@ func run() error {
 		if err := deviceclient.PrivateDir(dir); err != nil {
 			return err
 		}
+		var c deviceclient.Config
+		if err := deviceclient.Load(filepath.Join(dir, "config.json"), &c); err != nil {
+			return err
+		}
+		if err := deviceclient.ValidateConfig(c); err != nil {
+			return err
+		}
 		var state deviceclient.State
 		if err := deviceclient.Load(filepath.Join(dir, "state.json"), &state); err != nil {
 			return err
+		}
+		if state.Entries == nil || state.Destination != deviceclient.Destination(c) {
+			return errors.New("invalid state/destination; restore the original files, do not reset revisions")
 		}
 		pending := 0
 		for _, entry := range state.Entries {
@@ -113,10 +123,6 @@ func run() error {
 			}
 		}
 		fmt.Printf("Snapshots: %d\nPending: %d\nLast success: %s\n", len(state.Entries), pending, state.LastSuccess)
-		var c deviceclient.Config
-		if err := deviceclient.Load(filepath.Join(dir, "config.json"), &c); err != nil {
-			return err
-		}
 		fmt.Printf("Approved roots: %d\n", len(c.Sources))
 		if len(c.Sources) == 0 {
 			fmt.Println("Collection disabled until you run device-sync sources.")
